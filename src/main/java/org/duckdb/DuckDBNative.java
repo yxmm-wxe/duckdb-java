@@ -2,9 +2,11 @@ package org.duckdb;
 
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
+import java.io.BufferedReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URL;
@@ -16,12 +18,17 @@ import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.sql.SQLException;
 import java.util.Properties;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class DuckDBNative {
 
     private static final String ARCH_X86_64 = "amd64";
+    private static final String ARCH_AMD64_GLIBC217 = "amd64_glibc217";
     private static final String ARCH_AARCH64 = "arm64";
     private static final String ARCH_UNIVERSAL = "universal";
+
+    private static final int[] GLIBC_VERSION_THRESHOLD = {2, 28};
 
     private static final String OS_WINDOWS = "windows";
     private static final String OS_MACOS = "osx";
@@ -67,6 +74,13 @@ final class DuckDBNative {
         switch (prop) {
         case "x86_64":
         case "amd64":
+            // On Linux, check GLIBC version for CentOS 7 compatibility
+            if (OS_LINUX.equals(osName())) {
+                int[] glibcVersion = getGlibcVersion();
+                if (glibcVersion != null && compareVersions(glibcVersion, GLIBC_VERSION_THRESHOLD) < 0) {
+                    return ARCH_AMD64_GLIBC217;
+                }
+            }
             return ARCH_X86_64;
         case "aarch64":
         case "arm64":
@@ -74,6 +88,50 @@ final class DuckDBNative {
         default:
             throw new IllegalStateException("Unsupported system architecture: '" + prop + "'");
         }
+    }
+
+    /**
+     * Compare two version arrays.
+     * @return negative if v1 < v2, zero if v1 == v2, positive if v1 > v2
+     */
+    private static int compareVersions(int[] v1, int[] v2) {
+        int length = Math.max(v1.length, v2.length);
+        for (int i = 0; i < length; i++) {
+            int part1 = i < v1.length ? v1[i] : 0;
+            int part2 = i < v2.length ? v2[i] : 0;
+            if (part1 != part2) {
+                return part1 - part2;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Detect GLIBC version on Linux systems.
+     * @return GLIBC version as int array (e.g., {2, 17} for 2.17), or null if detection fails
+     */
+    private static int[] getGlibcVersion() {
+        try {
+            Process process = Runtime.getRuntime().exec(new String[] {"getconf", "GNU_LIBC_VERSION"});
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                String line = reader.readLine();
+                if (line != null) {
+                    // Output format: "glibc 2.17" or "glibc 2.28"
+                    Pattern pattern = Pattern.compile("glibc\\s+(\\d+)\\.(\\d+)");
+                    Matcher matcher = pattern.matcher(line);
+                    if (matcher.find()) {
+                        return new int[] {
+                            Integer.parseInt(matcher.group(1)),
+                            Integer.parseInt(matcher.group(2))
+                        };
+                    }
+                }
+            }
+            process.waitFor();
+        } catch (Exception e) {
+            // Ignore exceptions - fall back to default behavior
+        }
+        return null;
     }
 
     static String osName() {
